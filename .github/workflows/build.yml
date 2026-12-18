@@ -1,0 +1,56 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+
+      - name: Unzip source
+        run: |
+          Z=$(ls *.zip | head -1)
+          echo "Using $Z"
+          mkdir -p src
+          unzip -q -o "$Z" -d src
+          # kung may extra na folder sa loob ng zip, hanapin ang jni/
+          ROOT=$(dirname "$(find src -type d -name jni | head -1)")
+          echo "SRC=$ROOT" >> $GITHUB_ENV
+          find "$ROOT" -type f | head -50
+
+      - name: Install Android platform + build-tools
+        run: |
+          SDK=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}
+          echo "ANDROID_SDK=$SDK" >> $GITHUB_ENV
+          yes | $SDK/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
+          $SDK/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Build libplaycall.so (arm64)
+        run: |
+          NDK=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_ROOT}
+          CXX=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++
+          mkdir -p out/lib/arm64-v8a
+          $CXX -shared -fPIC -O2 -std=c++17 -fvisibility=hidden -Wl,-z,max-page-size=16384 \
+            $SRC/jni/playcall.cpp $SRC/jni/And64InlineHook.cpp -o out/lib/arm64-v8a/libplaycall.so -llog -ldl
+
+      - name: Build classes.dex
+        run: |
+          BT=$ANDROID_SDK/build-tools/34.0.0
+          PL=$ANDROID_SDK/platforms/android-34
+          mkdir -p build/classes
+          javac --release 8 -cp $PL/android.jar -d build/classes $SRC/java/com/mod/*.java
+          $BT/d8 --lib $PL/android.jar --min-api 21 --output out $(find build/classes -name '*.class')
+
+      - name: Show output
+        run: find out -type f -exec ls -l {} \;
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: playcall-mod
+          path: out
+          if-no-files-found: error
